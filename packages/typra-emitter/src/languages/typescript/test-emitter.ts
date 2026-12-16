@@ -205,6 +205,15 @@ export function emitTypeScriptTest(
           lines.push(
             `      expect(Object.keys(${provider}Wire).includes("${mapping.wireName}")).toBe(true);`,
           );
+          if (mapping.wirePath) {
+            const container = mapping.wirePath
+              .slice(0, -1)
+              .map((segment) => `[${JSON.stringify(segment)}]`)
+              .join("");
+            lines.push(
+              `      expect(Object.keys((${provider}Wire as any)${container}).includes(${JSON.stringify(mapping.wirePath[mapping.wirePath.length - 1])})).toBe(true);`,
+            );
+          }
           if (mapping.fieldName !== mapping.wireName) {
             lines.push(
               `      expect(Object.keys(${provider}Wire).includes("${mapping.fieldName}")).toBe(false);`,

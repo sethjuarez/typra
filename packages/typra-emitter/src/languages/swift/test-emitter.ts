@@ -189,6 +189,13 @@ function emitWireTest(
       lines.push(
         `    XCTAssertNotNil(${provider}Wire["${mapping.wireName}"])`,
       );
+      if (mapping.wirePath) {
+        let expr = `${provider}Wire[${swiftStringLiteral(mapping.wirePath[0])}]`;
+        for (const segment of mapping.wirePath.slice(1)) {
+          expr = `(${expr} as? [String: Any])?[${swiftStringLiteral(segment)}]`;
+        }
+        lines.push(`    XCTAssertNotNil(${expr} as Any?)`);
+      }
       if (mapping.fieldName !== mapping.wireName) {
         lines.push(`    XCTAssertNil(${provider}Wire["${mapping.fieldName}"])`);
       }

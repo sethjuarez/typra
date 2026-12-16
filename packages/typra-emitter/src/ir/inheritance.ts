@@ -85,6 +85,9 @@ export function flattenInheritance(
               wireSources.map((source) => source.mappings),
               (mapping) => mapping.fieldName,
             ),
+            ...(wireSources.some((source) => source.nested)
+              ? { nested: true }
+              : {}),
           };
 
     return {

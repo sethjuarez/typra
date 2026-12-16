@@ -503,26 +503,60 @@ function reportEffectDiagnostic(
 export interface KnownAsEntry {
   /** Provider identifier (e.g., "openai", "anthropic") */
   provider: string;
-  /** Wire field name for that provider */
+  /**
+   * Top-level wire key for that provider. For a nested mapping this is the
+   * first segment of {@link path}.
+   */
   name: string;
+  /**
+   * Full wire path when the field maps below the top level of the provider
+   * payload (e.g. `["reasoning", "effort"]`). Present only when the path has
+   * more than one segment; a single-segment path is a flat `name`.
+   */
+  path?: string[];
+}
+
+function readKnownAsName(name: unknown): string | string[] {
+  if (typeof name === "object" && name !== null && "value" in name) {
+    return (name as StringValue).value;
+  }
+  if (Array.isArray(name)) {
+    return name.map((segment) =>
+      typeof segment === "object" && segment !== null && "value" in segment
+        ? String((segment as StringValue).value)
+        : String(segment),
+    );
+  }
+  return name as string;
 }
 
 export function $knownAs(
   context: DecoratorContext,
   target: ModelProperty,
   provider: string,
-  name: string,
+  name: string | string[],
 ) {
   const providerValue =
     typeof provider === "object" && provider !== null && "value" in provider
       ? (provider as StringValue).value
       : (provider as string);
-  const nameValue =
-    typeof name === "object" && name !== null && "value" in name
-      ? (name as StringValue).value
-      : (name as string);
+  const nameValue = readKnownAsName(name);
+  const segments = Array.isArray(nameValue) ? nameValue : [nameValue];
 
-  const entry: KnownAsEntry = { provider: providerValue, name: nameValue };
+  if (segments.length === 0 || segments.some((segment) => segment === "")) {
+    context.program.reportDiagnostic({
+      code: "typra-emitter-invalid-wire-path",
+      message: `@knownAs wire path for provider "${providerValue}" must be a non-empty string or a non-empty array of non-empty segments.`,
+      severity: "error",
+      target,
+    });
+    return;
+  }
+
+  const entry: KnownAsEntry =
+    segments.length > 1
+      ? { provider: providerValue, name: segments[0], path: segments }
+      : { provider: providerValue, name: segments[0] };
   appendStateValue<KnownAsEntry>(context, StateKeys.knownAs, target, entry);
 }
 

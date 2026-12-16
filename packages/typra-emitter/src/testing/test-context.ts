@@ -613,6 +613,8 @@ export interface WireTestMapping {
   fieldName: string;
   provider: string;
   wireName: string;
+  /** Full nested wire path when it has more than one segment (`wireName` is its first). */
+  wirePath?: string[];
 }
 
 /**
@@ -638,6 +640,9 @@ export function wireTestMappings(
         fieldName: prop.name,
         provider: mapping.provider,
         wireName: mapping.name,
+        ...(mapping.path && mapping.path.length > 1
+          ? { wirePath: [...mapping.path] }
+          : {}),
       })),
     );
 }

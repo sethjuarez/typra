@@ -190,6 +190,12 @@ export interface FieldDecl {
   description: string;
   /** Wire name mappings per provider (e.g., { openai: "max_completion_tokens" }) */
   knownAs: Record<string, string>;
+  /**
+   * Nested wire paths per provider, present only for providers whose `@knownAs`
+   * name is a multi-segment path (e.g., { openai: ["reasoning", "effort"] }).
+   * For those providers `knownAs` holds the path's top-level key.
+   */
+  knownAsPaths?: Record<string, string[]>;
 }
 
 // ============================================================================
@@ -554,6 +560,12 @@ export interface WireDecl {
   providers: string[];
   /** Per-field wire name mappings */
   mappings: WireFieldMapping[];
+  /**
+   * True when any mapping places a field below the top level of a provider
+   * payload. Emitters keep the flat key-rename code path when this is false so
+   * models without nested mappings generate unchanged output.
+   */
+  nested?: boolean;
 }
 
 /**
@@ -568,6 +580,34 @@ export interface WireFieldMapping {
   isOptional: boolean;
   /** Parent type name (for collection helpers) */
   parentTypeName: string;
-  /** Provider → wire field name map */
+  /** Provider → wire field name map (the top-level key for nested paths) */
   wireNames: Record<string, string>;
+  /** Provider → nested wire path, only for providers whose path has 2+ segments */
+  wirePaths?: Record<string, string[]>;
+}
+
+/**
+ * The full wire path of a mapping for a provider: its nested path when one was
+ * declared, else the single flat wire name.
+ */
+/** Canonical dict key of a `@knownAs` wire mapping. */
+export function assignmentWireKey(mapping: { fieldName: string }): string {
+  return mapping.fieldName;
+}
+
+export function wirePathFor(
+  mapping: Pick<WireFieldMapping, "wireNames" | "wirePaths">,
+  provider: string,
+): string[] {
+  return mapping.wirePaths?.[provider] ?? [mapping.wireNames[provider]];
+}
+
+/** Provider → full wire path for every provider the mapping declares. */
+export function wirePathEntries(
+  mapping: Pick<WireFieldMapping, "wireNames" | "wirePaths">,
+): Array<[provider: string, path: string[]]> {
+  return Object.keys(mapping.wireNames).map((provider) => [
+    provider,
+    wirePathFor(mapping, provider),
+  ]);
 }
