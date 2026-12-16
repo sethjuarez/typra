@@ -22,7 +22,9 @@ concurrency:
 jobs:
   publish:
     name: Publish @typra/emitter
-    runs-on: ubuntu-latest
+    # Pinned: the Swift 6.0 toolchain from setup-swift is built for Ubuntu 24.04 and links
+    # libxml2.so.2, which ubuntu-latest (26.04, libxml2 2.15) no longer ships.
+    runs-on: ubuntu-24.04
     environment: npm
 
     steps:
