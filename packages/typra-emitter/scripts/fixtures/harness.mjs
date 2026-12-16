@@ -559,7 +559,19 @@ export function jacksonClasspath() {
     if (existsSync(jarPath)) continue;
     const initialFailureCount = failures.length;
     const url = `https://repo1.maven.org/maven2/com/fasterxml/jackson/core/${artifact}/${JACKSON_VERSION}/${artifact}-${JACKSON_VERSION}.jar`;
-    runCommand(`Download ${artifact}`, "curl", ["-fsSL", url, "-o", jarPath]);
+    // Maven Central rate-limits CI runners (HTTP 429); curl's --retry honours Retry-After.
+    runCommand(`Download ${artifact}`, "curl", [
+      "-fsSL",
+      "--retry",
+      "6",
+      "--retry-delay",
+      "10",
+      "--retry-max-time",
+      "180",
+      url,
+      "-o",
+      jarPath,
+    ]);
     if (failures.length > initialFailureCount) return null;
   }
   return jars.join(path.delimiter);
