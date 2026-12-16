@@ -130,7 +130,7 @@ export interface SchemaProperty {
   name?: string;
   typeName?: { namespace?: string; name?: string };
   isOptional?: boolean;
-  knownAs?: Array<{ provider?: string; name?: string }>;
+  knownAs?: Array<{ provider?: string; name?: string; path?: string[] }>;
   allowedValues?: string[];
   enumName?: string | null;
   isOpenEnum?: boolean;
@@ -1369,7 +1369,10 @@ function normalizeKnownAs(
   return (knownAs ?? [])
     .map((entry) => ({
       provider: entry.provider ?? "",
-      name: entry.name ?? "",
+      name:
+        entry.path && entry.path.length > 1
+          ? JSON.stringify(entry.path)
+          : (entry.name ?? ""),
     }))
     .sort((left, right) =>
       `${left.provider}:${left.name}`.localeCompare(

@@ -32,6 +32,7 @@ import {
   FactoryDecl,
   MethodStubDecl,
   WireDecl,
+  wirePathEntries,
   CollectionHelperDecl,
   EntryShorthandAssignment,
   isClosedPolymorphicDispatch,
@@ -1955,6 +1956,10 @@ function emitGoDictSaveResult(
 function emitToWireMethod(type: TypeDecl, lines: string[]): void {
   const typeName = type.typeName.name;
   const wire = type.wire as WireDecl;
+  if (wire.nested) {
+    emitNestedToWireMethod(type, lines);
+    return;
+  }
 
   lines.push(`// ToWire converts to provider-specific wire format.`);
   lines.push(
@@ -1990,6 +1995,10 @@ function emitToWireMethod(type: TypeDecl, lines: string[]): void {
 function emitFromWireMethod(type: TypeDecl, lines: string[]): void {
   const typeName = type.typeName.name;
   const wire = type.wire as WireDecl;
+  if (wire.nested) {
+    emitNestedFromWireMethod(type, lines);
+    return;
+  }
 
   lines.push(
     `// ${typeName}FromWire loads a ${typeName} from a provider-specific wire payload.`,
@@ -2023,6 +2032,133 @@ function emitFromWireMethod(type: TypeDecl, lines: string[]): void {
   lines.push(`\t\t} else {`);
   lines.push(`\t\t\tcanonical[key] = value`);
   lines.push(`\t\t}`);
+  lines.push(`\t}`);
+  lines.push(`\treturn Load${typeName}(canonical, ctx)`);
+  lines.push(`}`);
+  lines.push(``);
+}
+
+// Nested wire paths: each provider entry is a slice of path segments. `ToWire`
+// creates (and shares) intermediate objects; `FromWire` extracts each nested
+// leaf, prunes containers the extraction emptied, and passes other keys through.
+
+function goWirePathMap(wire: WireDecl, lines: string[]): void {
+  lines.push(`\twireMap := map[string]map[string][]string{`);
+  for (const mapping of wire.mappings) {
+    const entries = wirePathEntries(mapping)
+      .map(
+        ([provider, path]) =>
+          `${goLiteral(provider)}: {${path.map((segment) => goLiteral(segment)).join(", ")}}`,
+      )
+      .join(", ");
+    lines.push(`\t\t${goLiteral(assignmentWireKey(mapping))}: {${entries}},`);
+  }
+  lines.push(`\t}`);
+}
+
+function emitNestedToWireMethod(type: TypeDecl, lines: string[]): void {
+  const typeName = type.typeName.name;
+  const wire = type.wire as WireDecl;
+
+  lines.push(`// ToWire converts to provider-specific wire format.`);
+  lines.push(
+    `func (obj *${typeName}) ToWire(provider string) map[string]interface{} {`,
+  );
+  lines.push(`\tdata := obj.Save(nil)`);
+  lines.push(`\tresult := make(map[string]interface{})`);
+  goWirePathMap(wire, lines);
+  lines.push(`\tfor key, value := range data {`);
+  lines.push(`\t\tpath, ok := wireMap[key][provider]`);
+  lines.push(`\t\tif !ok {`);
+  lines.push(`\t\t\tcontinue`);
+  lines.push(`\t\t}`);
+  lines.push(`\t\ttarget := result`);
+  lines.push(`\t\tfor _, segment := range path[:len(path)-1] {`);
+  lines.push(`\t\t\tchild, ok := target[segment].(map[string]interface{})`);
+  lines.push(`\t\t\tif !ok {`);
+  lines.push(`\t\t\t\tchild = make(map[string]interface{})`);
+  lines.push(`\t\t\t\ttarget[segment] = child`);
+  lines.push(`\t\t\t}`);
+  lines.push(`\t\t\ttarget = child`);
+  lines.push(`\t\t}`);
+  lines.push(`\t\ttarget[path[len(path)-1]] = value`);
+  lines.push(`\t}`);
+  lines.push(`\treturn result`);
+  lines.push(`}`);
+  lines.push(``);
+}
+
+function emitNestedFromWireMethod(type: TypeDecl, lines: string[]): void {
+  const typeName = type.typeName.name;
+  const wire = type.wire as WireDecl;
+
+  lines.push(
+    `// ${typeName}FromWire loads a ${typeName} from a provider-specific wire payload.`,
+  );
+  lines.push(
+    `func ${typeName}FromWire(provider string, data map[string]interface{}, ctx *LoadContext) (${typeName}, error) {`,
+  );
+  goWirePathMap(wire, lines);
+  lines.push(
+    `\tvar take func(container map[string]interface{}, path []string) (interface{}, bool)`,
+  );
+  lines.push(
+    `\ttake = func(container map[string]interface{}, path []string) (interface{}, bool) {`,
+  );
+  lines.push(`\t\tif len(path) == 1 {`);
+  lines.push(`\t\t\tvalue, ok := container[path[0]]`);
+  lines.push(`\t\t\tif ok {`);
+  lines.push(`\t\t\t\tdelete(container, path[0])`);
+  lines.push(`\t\t\t}`);
+  lines.push(`\t\t\treturn value, ok`);
+  lines.push(`\t\t}`);
+  lines.push(`\t\tchild, ok := container[path[0]].(map[string]interface{})`);
+  lines.push(`\t\tif !ok {`);
+  lines.push(`\t\t\treturn nil, false`);
+  lines.push(`\t\t}`);
+  lines.push(`\t\tcopied := make(map[string]interface{}, len(child))`);
+  lines.push(`\t\tfor k, v := range child {`);
+  lines.push(`\t\t\tcopied[k] = v`);
+  lines.push(`\t\t}`);
+  lines.push(`\t\tvalue, found := take(copied, path[1:])`);
+  lines.push(`\t\tif found {`);
+  lines.push(`\t\t\tif len(copied) > 0 {`);
+  lines.push(`\t\t\t\tcontainer[path[0]] = copied`);
+  lines.push(`\t\t\t} else {`);
+  lines.push(`\t\t\t\tdelete(container, path[0])`);
+  lines.push(`\t\t\t}`);
+  lines.push(`\t\t}`);
+  lines.push(`\t\treturn value, found`);
+  lines.push(`\t}`);
+  lines.push(`\tremaining := make(map[string]interface{}, len(data))`);
+  lines.push(`\tfor key, value := range data {`);
+  lines.push(`\t\tremaining[key] = value`);
+  lines.push(`\t}`);
+  lines.push(`\textracted := make(map[string]interface{})`);
+  lines.push(`\tinverse := make(map[string]string)`);
+  lines.push(`\tfor field, m := range wireMap {`);
+  lines.push(`\t\tpath, ok := m[provider]`);
+  lines.push(`\t\tif !ok {`);
+  lines.push(`\t\t\tcontinue`);
+  lines.push(`\t\t}`);
+  lines.push(`\t\tif len(path) == 1 {`);
+  lines.push(`\t\t\tinverse[path[0]] = field`);
+  lines.push(`\t\t\tcontinue`);
+  lines.push(`\t\t}`);
+  lines.push(`\t\tif value, found := take(remaining, path); found {`);
+  lines.push(`\t\t\textracted[field] = value`);
+  lines.push(`\t\t}`);
+  lines.push(`\t}`);
+  lines.push(`\tcanonical := make(map[string]interface{})`);
+  lines.push(`\tfor key, value := range remaining {`);
+  lines.push(`\t\tif field, ok := inverse[key]; ok {`);
+  lines.push(`\t\t\tcanonical[field] = value`);
+  lines.push(`\t\t} else {`);
+  lines.push(`\t\t\tcanonical[key] = value`);
+  lines.push(`\t\t}`);
+  lines.push(`\t}`);
+  lines.push(`\tfor field, value := range extracted {`);
+  lines.push(`\t\tcanonical[field] = value`);
   lines.push(`\t}`);
   lines.push(`\treturn Load${typeName}(canonical, ctx)`);
   lines.push(`}`);

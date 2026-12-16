@@ -36,6 +36,8 @@ import {
   CoercionDecl,
   PropertyCategory,
   WireFieldMapping,
+  WireDecl,
+  wirePathEntries,
   isClosedPolymorphicDispatch,
   assignmentWireKey,
   discriminatorWireKey,
@@ -1746,7 +1748,10 @@ function emitSaveAssignment(a: SaveAssignment): string {
 function emitToWireMethod(type: TypeDecl, lines: string[]): void {
   const name = type.typeName.name;
   const wire = type.wire!;
-
+  if (wire.nested) {
+    emitNestedToWireMethod(wire, lines);
+    return;
+  }
   lines.push(`    def to_wire(self, provider: str) -> dict[str, Any]:`);
   lines.push(`        """Convert to provider-specific wire format.`);
   lines.push("        Args:");
@@ -1788,7 +1793,10 @@ function emitToWireMethod(type: TypeDecl, lines: string[]): void {
 function emitFromWireMethod(type: TypeDecl, lines: string[]): void {
   const name = type.typeName.name;
   const wire = type.wire!;
-
+  if (wire.nested) {
+    emitNestedFromWireMethod(name, wire, lines);
+    return;
+  }
   lines.push("    @staticmethod");
   lines.push(
     `    def from_wire(provider: str, data: dict[str, Any], context: LoadContext | None = None) -> "${name}":`,
@@ -1834,6 +1842,127 @@ function emitFromWireMethod(type: TypeDecl, lines: string[]): void {
   lines.push("        canonical: dict[str, Any] = {}");
   lines.push("        for k, v in data.items():");
   lines.push("            canonical[inverse.get(k, k)] = v");
+  lines.push(`        return ${name}.load(canonical, context)`);
+  lines.push("");
+}
+
+// Nested wire paths: each provider entry is a list of path segments. `to_wire`
+// creates (and shares) intermediate objects; `from_wire` extracts each nested
+// leaf, prunes containers the extraction emptied, and passes other keys through.
+
+function pythonWirePathMap(wire: WireDecl, lines: string[]): void {
+  lines.push("        wire_map: dict[str, dict[str, list[str]]] = {");
+  for (const mapping of wire.mappings) {
+    const entries = wirePathEntries(mapping)
+      .map(
+        ([provider, path]) =>
+          `${pythonLiteral(provider)}: [${path.map((segment) => pythonLiteral(segment)).join(", ")}]`,
+      )
+      .join(", ");
+    lines.push(
+      `            ${pythonLiteral(assignmentWireKey(mapping))}: {${entries}},`,
+    );
+  }
+  lines.push("        }");
+}
+
+function emitNestedToWireMethod(wire: WireDecl, lines: string[]): void {
+  lines.push(`    def to_wire(self, provider: str) -> dict[str, Any]:`);
+  lines.push(`        """Convert to provider-specific wire format.`);
+  lines.push("        Args:");
+  lines.push(
+    '            provider (str): The provider to convert to (e.g., "openai", "anthropic").',
+  );
+  lines.push("        Returns:");
+  lines.push(
+    "            dict[str, Any]: The wire-format dictionary with provider-specific field names and nesting.",
+  );
+  lines.push("");
+  lines.push(`        """`);
+  lines.push("        data = self.save()");
+  lines.push("        result: dict[str, Any] = {}");
+  pythonWirePathMap(wire, lines);
+  lines.push("        for key, value in data.items():");
+  lines.push("            mapping = wire_map.get(key)");
+  lines.push("            if mapping is None or provider not in mapping:");
+  lines.push("                continue");
+  lines.push("            path = mapping[provider]");
+  lines.push("            target = result");
+  lines.push("            for segment in path[:-1]:");
+  lines.push("                child = target.get(segment)");
+  lines.push("                if not isinstance(child, dict):");
+  lines.push("                    child = {}");
+  lines.push("                    target[segment] = child");
+  lines.push("                target = child");
+  lines.push("            target[path[-1]] = value");
+  lines.push("        return result");
+  lines.push("");
+}
+
+function emitNestedFromWireMethod(
+  name: string,
+  wire: WireDecl,
+  lines: string[],
+): void {
+  lines.push("    @staticmethod");
+  lines.push(
+    `    def from_wire(provider: str, data: dict[str, Any], context: LoadContext | None = None) -> "${name}":`,
+  );
+  lines.push(
+    `        """Load a ${name} instance from a provider-specific wire payload.`,
+  );
+  lines.push("        Args:");
+  lines.push(
+    '            provider (str): The provider the payload came from (e.g., "openai", "anthropic").',
+  );
+  lines.push(
+    "            data (dict[str, Any]): The wire-format dictionary with provider-specific field names and nesting.",
+  );
+  lines.push(
+    "            context (Optional[LoadContext]): Optional context with pre/post processing callbacks.",
+  );
+  lines.push("        Returns:");
+  lines.push(`            ${name}: The loaded ${name} instance.`);
+  lines.push("");
+  lines.push(`        """`);
+  pythonWirePathMap(wire, lines);
+  lines.push("");
+  lines.push(
+    "        def take(container: dict[str, Any], path: list[str]) -> tuple[bool, Any]:",
+  );
+  lines.push("            if len(path) == 1:");
+  lines.push("                if path[0] in container:");
+  lines.push("                    return True, container.pop(path[0])");
+  lines.push("                return False, None");
+  lines.push("            child = container.get(path[0])");
+  lines.push("            if not isinstance(child, dict):");
+  lines.push("                return False, None");
+  lines.push("            child = dict(child)");
+  lines.push("            found, value = take(child, path[1:])");
+  lines.push("            if found:");
+  lines.push("                if child:");
+  lines.push("                    container[path[0]] = child");
+  lines.push("                else:");
+  lines.push("                    del container[path[0]]");
+  lines.push("            return found, value");
+  lines.push("");
+  lines.push("        remaining: dict[str, Any] = dict(data)");
+  lines.push("        extracted: dict[str, Any] = {}");
+  lines.push("        inverse: dict[str, str] = {}");
+  lines.push("        for field_name, m in wire_map.items():");
+  lines.push("            path = m.get(provider)");
+  lines.push("            if not path:");
+  lines.push("                continue");
+  lines.push("            if len(path) == 1:");
+  lines.push("                inverse[path[0]] = field_name");
+  lines.push("                continue");
+  lines.push("            found, value = take(remaining, path)");
+  lines.push("            if found:");
+  lines.push("                extracted[field_name] = value");
+  lines.push("        canonical: dict[str, Any] = {}");
+  lines.push("        for k, v in remaining.items():");
+  lines.push("            canonical[inverse.get(k, k)] = v");
+  lines.push("        canonical.update(extracted)");
   lines.push(`        return ${name}.load(canonical, context)`);
   lines.push("");
 }

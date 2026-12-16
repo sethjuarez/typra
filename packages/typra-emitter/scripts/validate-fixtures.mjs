@@ -729,6 +729,7 @@ function assertFocusedFeatureFixtures() {
     "features/polymorphic-reference/main.tsp",
     "features/protocols/main.tsp",
     "features/wire/main.tsp",
+    "features/nested-wire/main.tsp",
     "features/encoded-name/main.tsp",
     "features/nullable/main.tsp",
     "features/additional-properties/main.tsp",
