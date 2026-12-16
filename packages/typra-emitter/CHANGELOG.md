@@ -6,6 +6,13 @@ Versions `0.4.3` through `0.4.18` were published from the unmerged branch of PR 
 rather than from `main`, so `main` declared `0.4.2` while npm `latest` was `0.4.18`.
 PR #36 has since been merged and `main` is once again the source of truth for releases.
 
+## [4.1.0](https://github.com/sethjuarez/typra/compare/v4.0.1...v4.1.0) (2026-12-16)
+
+
+### Features
+
+* **emitter:** support nested wire paths in [@known](https://github.com/known)As ([#371](https://github.com/sethjuarez/typra/issues/371)) ([edf2215](https://github.com/sethjuarez/typra/commit/edf2215ba5389000b641ea35bf60afe557b73eb7))
+
 ## [4.0.1](https://github.com/sethjuarez/typra/compare/v4.0.0...v4.0.1) (2026-10-17)
 
 
