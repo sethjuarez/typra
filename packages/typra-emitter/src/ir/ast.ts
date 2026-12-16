@@ -29,7 +29,7 @@ import {
 } from "../decorators.js";
 import { StateKeys } from "../lib.js";
 import { scalarRuntimeKind } from "./scalar-kinds.js";
-import { detectWireCollisions } from "./lower.js";
+import { detectWireCollisions, detectWirePathConflicts } from "./lower.js";
 import type { CallableDispatch } from "./callable.js";
 
 /** True for the `null` intrinsic variant of a `T | null` union. */
@@ -838,21 +838,43 @@ function reportWireCollisions(
   if (checkedWireCollisions.has(model)) return;
   checkedWireCollisions.add(model);
 
-  const mappings = properties
-    .filter((prop) => prop.knownAs.length > 0)
-    .map((prop) => {
-      const wireNames: Record<string, string> = {};
-      for (const entry of prop.knownAs) {
+  const mapped = properties.filter((prop) => prop.knownAs.length > 0);
+  const mappings = mapped.map((prop) => {
+    const wireNames: Record<string, string> = {};
+    for (const entry of prop.knownAs) {
+      if (entry.path && entry.path.length > 1) {
+        delete wireNames[entry.provider];
+      } else {
         wireNames[entry.provider] = entry.name;
       }
-      return { fieldName: prop.name, wireNames };
-    });
+    }
+    return { fieldName: prop.name, wireNames };
+  });
   if (mappings.length === 0) return;
 
   for (const collision of detectWireCollisions(mappings)) {
     program.reportDiagnostic({
       code: "typra-emitter-wire-collision",
       message: `Provider "${collision.provider}" wire name "${collision.wireName}" is claimed by multiple fields on ${model.name}: ${collision.fields.join(", ")}. fromWire(provider) cannot invert an ambiguous wire mapping — give each field a distinct @knownAs name for this provider.`,
+      severity: "error",
+      target: model,
+    });
+  }
+
+  const pathMappings = mapped.map((prop) => {
+    const wirePaths: Record<string, string[]> = {};
+    for (const entry of prop.knownAs) {
+      wirePaths[entry.provider] = entry.path ?? [entry.name];
+    }
+    return { fieldName: prop.name, wirePaths };
+  });
+  for (const conflict of detectWirePathConflicts(pathMappings)) {
+    const [leftPath, rightPath] = conflict.paths.map((p) =>
+      JSON.stringify(p),
+    );
+    program.reportDiagnostic({
+      code: "typra-emitter-wire-collision",
+      message: `Provider "${conflict.provider}" wire paths ${leftPath} (${conflict.fields[0]}) and ${rightPath} (${conflict.fields[1]}) on ${model.name} overlap. A wire path cannot equal, or be a prefix of, another field's path for the same provider.`,
       severity: "error",
       target: model,
     });

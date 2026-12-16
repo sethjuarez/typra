@@ -53,6 +53,7 @@ import {
   PropertyCategory,
   MethodStubDecl,
   WireDecl,
+  wirePathEntries,
   isClosedPolymorphicDispatch,
   assignmentWireKey,
   discriminatorWireKey,
@@ -2386,6 +2387,10 @@ function emitToYaml(name: string, lines: string[]): void {
 function emitToWireMethod(type: TypeDecl, lines: string[]): void {
   const wire = type.wire!;
   const name = type.typeName.name;
+  if (wire.nested) {
+    emitNestedToWireMethod(wire, lines);
+    return;
+  }
 
   lines.push("");
   lines.push(`    /// Convert to provider-specific wire format.`);
@@ -2435,6 +2440,10 @@ function emitToWireMethod(type: TypeDecl, lines: string[]): void {
 
 function emitFromWireMethod(type: TypeDecl, lines: string[]): void {
   const wire = type.wire!;
+  if (wire.nested) {
+    emitNestedFromWireMethod(wire, lines);
+    return;
+  }
 
   lines.push("");
   lines.push(`    /// Load from a provider-specific wire-format payload.`);
@@ -2476,6 +2485,131 @@ function emitFromWireMethod(type: TypeDecl, lines: string[]): void {
   );
   lines.push(`            }`);
   lines.push(`        }`);
+  lines.push(
+    `        Self::load_from_value(&serde_json::Value::Object(canonical), ctx)`,
+  );
+  lines.push(`    }`);
+}
+
+// Nested wire paths: each provider entry is a slice of path segments. `to_wire`
+// creates (and shares) intermediate objects; `from_wire` extracts each nested
+// leaf, prunes containers the extraction emptied, and passes other keys through.
+
+function rustWirePathMap(wire: WireDecl, lines: string[]): void {
+  lines.push(`        let wire_map: &[(&str, &[(&str, &[&str])])] = &[`);
+  for (const mapping of wire.mappings) {
+    const inner = wirePathEntries(mapping)
+      .map(
+        ([provider, path]) =>
+          `(${rustStringLiteral(provider)}, &[${path.map((segment) => rustStringLiteral(segment)).join(", ")}])`,
+      )
+      .join(", ");
+    lines.push(
+      `            (${rustStringLiteral(assignmentWireKey(mapping))}, &[${inner}]),`,
+    );
+  }
+  lines.push(`        ];`);
+}
+
+function emitNestedToWireMethod(wire: WireDecl, lines: string[]): void {
+  lines.push("");
+  lines.push(`    /// Convert to provider-specific wire format.`);
+  lines.push(
+    `    pub fn to_wire(&self, provider: &str) -> serde_json::Value {`,
+  );
+  lines.push(`        let data = self.to_value(&SaveContext::default());`);
+  lines.push(`        let mut result = serde_json::Map::new();`);
+  rustWirePathMap(wire, lines);
+  lines.push(`        if let serde_json::Value::Object(map) = data {`);
+  lines.push(`            for (key, value) in map {`);
+  lines.push(`                let path = wire_map`);
+  lines.push(`                    .iter()`);
+  lines.push(`                    .find(|(field, _)| *field == key.as_str())`);
+  lines.push(
+    `                    .and_then(|(_, mapping)| mapping.iter().find(|(p, _)| *p == provider))`,
+  );
+  lines.push(`                    .map(|(_, path)| *path);`);
+  lines.push(`                let Some(path) = path else {`);
+  lines.push(`                    continue;`);
+  lines.push(`                };`);
+  lines.push(`                let mut target = &mut result;`);
+  lines.push(`                for segment in &path[..path.len() - 1] {`);
+  lines.push(`                    let entry = target`);
+  lines.push(`                        .entry(segment.to_string())`);
+  lines.push(
+    `                        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));`,
+  );
+  lines.push(`                    if !entry.is_object() {`);
+  lines.push(
+    `                        *entry = serde_json::Value::Object(serde_json::Map::new());`,
+  );
+  lines.push(`                    }`);
+  lines.push(`                    target = match entry {`);
+  lines.push(`                        serde_json::Value::Object(map) => map,`);
+  lines.push(`                        _ => unreachable!(),`);
+  lines.push(`                    };`);
+  lines.push(`                }`);
+  lines.push(
+    `                target.insert(path[path.len() - 1].to_string(), value);`,
+  );
+  lines.push(`            }`);
+  lines.push(`        }`);
+  lines.push(`        serde_json::Value::Object(result)`);
+  lines.push(`    }`);
+}
+
+function emitNestedFromWireMethod(wire: WireDecl, lines: string[]): void {
+  lines.push("");
+  lines.push(`    /// Load from a provider-specific wire-format payload.`);
+  lines.push(
+    `    pub fn from_wire(provider: &str, data: &serde_json::Value, ctx: &LoadContext) -> Self {`,
+  );
+  rustWirePathMap(wire, lines);
+  lines.push(
+    `        fn take(container: &mut serde_json::Map<String, serde_json::Value>, path: &[&str]) -> Option<serde_json::Value> {`,
+  );
+  lines.push(`            if path.len() == 1 {`);
+  lines.push(`                return container.remove(path[0]);`);
+  lines.push(`            }`);
+  lines.push(
+    `            let child = container.get_mut(path[0])?.as_object_mut()?;`,
+  );
+  lines.push(`            let value = take(child, &path[1..])?;`);
+  lines.push(`            if child.is_empty() {`);
+  lines.push(`                container.remove(path[0]);`);
+  lines.push(`            }`);
+  lines.push(`            Some(value)`);
+  lines.push(`        }`);
+  lines.push(`        let mut remaining = match data {`);
+  lines.push(`            serde_json::Value::Object(map) => map.clone(),`);
+  lines.push(`            _ => serde_json::Map::new(),`);
+  lines.push(`        };`);
+  lines.push(`        let mut extracted = serde_json::Map::new();`);
+  lines.push(
+    `        let mut inverse: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();`,
+  );
+  lines.push(`        for (field, mapping) in wire_map {`);
+  lines.push(
+    `            let Some((_, path)) = mapping.iter().find(|(p, _)| *p == provider) else {`,
+  );
+  lines.push(`                continue;`);
+  lines.push(`            };`);
+  lines.push(`            if path.len() == 1 {`);
+  lines.push(`                inverse.insert(path[0], *field);`);
+  lines.push(`                continue;`);
+  lines.push(`            }`);
+  lines.push(`            if let Some(value) = take(&mut remaining, path) {`);
+  lines.push(`                extracted.insert(field.to_string(), value);`);
+  lines.push(`            }`);
+  lines.push(`        }`);
+  lines.push(`        let mut canonical = serde_json::Map::new();`);
+  lines.push(`        for (key, value) in remaining {`);
+  lines.push(
+    `            let field = inverse.get(key.as_str()).copied().unwrap_or(key.as_str()).to_string();`,
+  );
+  lines.push(`            canonical.insert(field, value);`);
+  lines.push(`        }`);
+  lines.push(`        canonical.extend(extracted);`);
   lines.push(
     `        Self::load_from_value(&serde_json::Value::Object(canonical), ctx)`,
   );

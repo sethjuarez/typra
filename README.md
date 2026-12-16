@@ -172,6 +172,33 @@ generated member names stay idiomatic and derive from the property name. Other
 mime types are ignored. `@@knownAs` maps that canonical key to a provider key, so
 `toWire`/`fromWire` translate between the encoded name and the provider name.
 
+### Nested wire paths
+
+The `name` argument to `@@knownAs` can also be a tuple of path segments. Use it
+when a provider nests a flat property inside a container object:
+
+```typespec
+@@knownAs(WireOptions.level, "alpha", #["tuning", "level"]);
+@@knownAs(WireOptions.detail, "alpha", #["tuning", "detail"]);
+@@knownAs(WireOptions.level, "beta", "level");
+```
+
+`toWire("alpha")` emits `{ "tuning": { "level": ..., "detail": ... } }`, and
+`fromWire("alpha", ...)` reads those leaves back into the flat properties.
+
+- Each segment is a literal key. A dot in a segment is not a separator, so
+  `#["x.y", "z"]` produces `{ "x.y": { "z": ... } }`.
+- Properties with sibling paths share one container. `toWire` creates any
+  intermediate container that is missing or isn't an object.
+- `fromWire` never mutates its input. It removes only the containers that its
+  extraction left empty, so unrelated keys in a container pass through.
+- A one-segment tuple behaves like a plain string name.
+- An empty path or an empty segment reports `typra-emitter-invalid-wire-path`.
+  Equal paths, or one path that is a prefix of another within the same provider,
+  report `typra-emitter-wire-collision`.
+- Nested helpers are emitted only for providers that use a multi-segment path,
+  so flat-only models generate the same code as before.
+
 ## Emitter options
 
 The root emitter options are:

@@ -42,6 +42,7 @@ import {
   CoercionDecl,
   PropertyCategory,
   WireDecl,
+  wirePathEntries,
   isClosedPolymorphicDispatch,
   assignmentWireKey,
   discriminatorWireKey,
@@ -1843,6 +1844,10 @@ function emitSaveAssignment(a: SaveAssignment): string {
 
 function emitToWireMethod(type: TypeDecl, lines: string[]): void {
   const wire = type.wire!;
+  if (wire.nested) {
+    emitNestedToWireMethod(wire, lines);
+    return;
+  }
 
   lines.push("  toWire(provider: string): Record<string, unknown> {");
   lines.push("    const data = this.save();");
@@ -1879,6 +1884,10 @@ function emitFromWireMethod(
   lines: string[],
 ): void {
   const wire = type.wire!;
+  if (wire.nested) {
+    emitNestedFromWireMethod(name, wire, lines);
+    return;
+  }
 
   lines.push(
     `  static fromWire(provider: string, data: Record<string, unknown>, context?: LoadContext): ${name} {`,
@@ -1909,6 +1918,120 @@ function emitFromWireMethod(
   lines.push("    for (const [k, v] of Object.entries(data)) {");
   lines.push("      canonical[inverse[k] ?? k] = v;");
   lines.push("    }");
+  lines.push(`    return ${name}.load(canonical, context);`);
+  lines.push("  }");
+  lines.push("");
+}
+
+// Nested wire paths: each provider entry is an array of path segments. `toWire`
+// creates (and shares) intermediate objects; `fromWire` extracts each nested
+// leaf, prunes containers the extraction emptied, and passes other keys through.
+
+function tsWirePathMap(wire: WireDecl, lines: string[]): void {
+  lines.push("    const wireMap: Record<string, Record<string, string[]>> = {");
+  for (const mapping of wire.mappings) {
+    const entries = wirePathEntries(mapping)
+      .map(
+        ([prov, path]) =>
+          `${JSON.stringify(prov)}: [${path.map((segment) => JSON.stringify(segment)).join(", ")}]`,
+      )
+      .join(", ");
+    lines.push(
+      `      ${JSON.stringify(assignmentWireKey(mapping))}: { ${entries} },`,
+    );
+  }
+  lines.push("    };");
+}
+
+function emitNestedToWireMethod(wire: WireDecl, lines: string[]): void {
+  lines.push("  toWire(provider: string): Record<string, unknown> {");
+  lines.push("    const data = this.save();");
+  lines.push("    const result: Record<string, unknown> = {};");
+  tsWirePathMap(wire, lines);
+  lines.push("    for (const [key, value] of Object.entries(data)) {");
+  lines.push("      const path = wireMap[key]?.[provider];");
+  lines.push("      if (!path) {");
+  lines.push("        continue;");
+  lines.push("      }");
+  lines.push("      let target = result;");
+  lines.push("      for (const segment of path.slice(0, -1)) {");
+  lines.push("        const child = target[segment];");
+  lines.push(
+    "        if (typeof child !== \"object\" || child === null || Array.isArray(child)) {",
+  );
+  lines.push("          target[segment] = {};");
+  lines.push("        }");
+  lines.push("        target = target[segment] as Record<string, unknown>;");
+  lines.push("      }");
+  lines.push("      target[path[path.length - 1]] = value;");
+  lines.push("    }");
+  lines.push("    return result;");
+  lines.push("  }");
+  lines.push("");
+}
+
+function emitNestedFromWireMethod(
+  name: string,
+  wire: WireDecl,
+  lines: string[],
+): void {
+  lines.push(
+    `  static fromWire(provider: string, data: Record<string, unknown>, context?: LoadContext): ${name} {`,
+  );
+  tsWirePathMap(wire, lines);
+  lines.push(
+    "    const take = (container: Record<string, unknown>, path: string[]): [boolean, unknown] => {",
+  );
+  lines.push("      const [head, ...rest] = path;");
+  lines.push("      if (rest.length === 0) {");
+  lines.push("        if (!Object.prototype.hasOwnProperty.call(container, head)) {");
+  lines.push("          return [false, undefined];");
+  lines.push("        }");
+  lines.push("        const value = container[head];");
+  lines.push("        delete container[head];");
+  lines.push("        return [true, value];");
+  lines.push("      }");
+  lines.push("      const child = container[head];");
+  lines.push(
+    "      if (typeof child !== \"object\" || child === null || Array.isArray(child)) {",
+  );
+  lines.push("        return [false, undefined];");
+  lines.push("      }");
+  lines.push(
+    "      const copy: Record<string, unknown> = { ...(child as Record<string, unknown>) };",
+  );
+  lines.push("      const [found, value] = take(copy, rest);");
+  lines.push("      if (found) {");
+  lines.push("        if (Object.keys(copy).length > 0) {");
+  lines.push("          container[head] = copy;");
+  lines.push("        } else {");
+  lines.push("          delete container[head];");
+  lines.push("        }");
+  lines.push("      }");
+  lines.push("      return [found, value];");
+  lines.push("    };");
+  lines.push("    const remaining: Record<string, unknown> = { ...data };");
+  lines.push("    const extracted: Record<string, unknown> = {};");
+  lines.push("    const inverse: Record<string, string> = {};");
+  lines.push("    for (const [field, m] of Object.entries(wireMap)) {");
+  lines.push("      const path = m[provider];");
+  lines.push("      if (!path) {");
+  lines.push("        continue;");
+  lines.push("      }");
+  lines.push("      if (path.length === 1) {");
+  lines.push("        inverse[path[0]] = field;");
+  lines.push("        continue;");
+  lines.push("      }");
+  lines.push("      const [found, value] = take(remaining, path);");
+  lines.push("      if (found) {");
+  lines.push("        extracted[field] = value;");
+  lines.push("      }");
+  lines.push("    }");
+  lines.push("    const canonical: Record<string, unknown> = {};");
+  lines.push("    for (const [k, v] of Object.entries(remaining)) {");
+  lines.push("      canonical[inverse[k] ?? k] = v;");
+  lines.push("    }");
+  lines.push("    Object.assign(canonical, extracted);");
   lines.push(`    return ${name}.load(canonical, context);`);
   lines.push("  }");
   lines.push("");

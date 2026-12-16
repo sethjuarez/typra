@@ -34,6 +34,8 @@ import {
   CoercionAssignment,
   PropertyCategory,
   MethodStubDecl,
+  WireDecl,
+  wirePathEntries,
   isClosedPolymorphicDispatch,
   assignmentWireKey,
   discriminatorWireKey,
@@ -1370,6 +1372,10 @@ function emitSaveMethod(
 
 function emitToWireMethod(type: TypeDecl, lines: string[]): void {
   const wire = type.wire!;
+  if (wire.nested) {
+    emitNestedToWireMethod(wire, lines);
+    return;
+  }
 
   lines.push("    /// <summary>");
   lines.push(
@@ -1420,6 +1426,10 @@ function emitToWireMethod(type: TypeDecl, lines: string[]): void {
 function emitFromWireMethod(type: TypeDecl, lines: string[]): void {
   const wire = type.wire!;
   const typeName = type.typeName.name;
+  if (wire.nested) {
+    emitNestedFromWireMethod(type, lines);
+    return;
+  }
 
   lines.push("    /// <summary>");
   lines.push(
@@ -1472,6 +1482,143 @@ function emitFromWireMethod(type: TypeDecl, lines: string[]): void {
   lines.push(
     "            canonical[inverse.TryGetValue(key, out var field) ? field : key] = value;",
   );
+  lines.push(`        return Load(canonical, context);`);
+  lines.push("    }");
+  lines.push("");
+}
+
+// Nested wire paths: each provider entry is an array of path segments. `ToWire`
+// creates (and shares) intermediate objects; `FromWire` extracts each nested
+// leaf, prunes containers the extraction emptied, and passes other keys through.
+
+function csWirePathMap(wire: WireDecl, lines: string[]): void {
+  lines.push(
+    "        var wireMap = new Dictionary<string, Dictionary<string, string[]>>",
+  );
+  lines.push("        {");
+  for (const mapping of wire.mappings) {
+    const inner = wirePathEntries(mapping)
+      .map(
+        ([provider, path]) =>
+          `[${csStringLiteral(provider)}] = new[] { ${path.map((segment) => csStringLiteral(segment)).join(", ")} }`,
+      )
+      .join(", ");
+    lines.push(
+      `            [${csStringLiteral(assignmentWireKey(mapping))}] = new Dictionary<string, string[]> { ${inner} },`,
+    );
+  }
+  lines.push("        };");
+}
+
+function emitNestedToWireMethod(wire: WireDecl, lines: string[]): void {
+  lines.push("    /// <summary>");
+  lines.push(
+    `    /// Convert this instance to a provider-specific wire-format dictionary.`,
+  );
+  lines.push("    /// </summary>");
+  lines.push(
+    '    /// <param name="provider">The provider name (e.g., "openai", "anthropic").</param>',
+  );
+  lines.push(
+    "    /// <returns>A dictionary with provider-specific field names.</returns>",
+  );
+  lines.push("    public Dictionary<string, object?> ToWire(string provider)");
+  lines.push("    {");
+  lines.push("        var data = Save();");
+  lines.push("        var result = new Dictionary<string, object?>();");
+  csWirePathMap(wire, lines);
+  lines.push("        foreach (var (key, value) in data)");
+  lines.push("        {");
+  lines.push(
+    "            if (!wireMap.TryGetValue(key, out var mapping) || !mapping.TryGetValue(provider, out var path))",
+  );
+  lines.push("                continue;");
+  lines.push("            var target = result;");
+  lines.push("            for (var i = 0; i < path.Length - 1; i++)");
+  lines.push("            {");
+  lines.push(
+    "                if (!target.TryGetValue(path[i], out var child) || child is not Dictionary<string, object?> childMap)",
+  );
+  lines.push("                {");
+  lines.push("                    childMap = new Dictionary<string, object?>();");
+  lines.push("                    target[path[i]] = childMap;");
+  lines.push("                }");
+  lines.push("                target = childMap;");
+  lines.push("            }");
+  lines.push("            target[path[^1]] = value;");
+  lines.push("        }");
+  lines.push("        return result;");
+  lines.push("    }");
+  lines.push("");
+}
+
+function emitNestedFromWireMethod(type: TypeDecl, lines: string[]): void {
+  const wire = type.wire!;
+  const typeName = type.typeName.name;
+
+  lines.push("    /// <summary>");
+  lines.push(
+    "    /// Load an instance from a provider-specific wire-format dictionary.",
+  );
+  lines.push("    /// </summary>");
+  lines.push(
+    '    /// <param name="provider">The provider name (e.g., "openai", "anthropic").</param>',
+  );
+  lines.push(
+    '    /// <param name="data">A dictionary with provider-specific field names.</param>',
+  );
+  lines.push(
+    '    /// <param name="context">Optional context with pre/post processing callbacks.</param>',
+  );
+  lines.push(`    /// <returns>The loaded ${typeName} instance.</returns>`);
+  lines.push(
+    `    public static ${typeName} FromWire(string provider, Dictionary<string, object?> data, LoadContext? context = null)`,
+  );
+  lines.push("    {");
+  csWirePathMap(wire, lines);
+  lines.push(
+    "        static bool Take(Dictionary<string, object?> container, string[] path, int index, out object? value)",
+  );
+  lines.push("        {");
+  lines.push("            var head = path[index];");
+  lines.push("            if (index == path.Length - 1)");
+  lines.push("                return container.Remove(head, out value);");
+  lines.push("            value = null;");
+  lines.push(
+    "            if (!container.TryGetValue(head, out var child) || child is not IDictionary<string, object?> childMap)",
+  );
+  lines.push("                return false;");
+  lines.push("            var copy = new Dictionary<string, object?>(childMap);");
+  lines.push("            if (!Take(copy, path, index + 1, out value))");
+  lines.push("                return false;");
+  lines.push("            if (copy.Count == 0)");
+  lines.push("                container.Remove(head);");
+  lines.push("            else");
+  lines.push("                container[head] = copy;");
+  lines.push("            return true;");
+  lines.push("        }");
+  lines.push("        var remaining = new Dictionary<string, object?>(data);");
+  lines.push("        var extracted = new Dictionary<string, object?>();");
+  lines.push("        var inverse = new Dictionary<string, string>();");
+  lines.push("        foreach (var (field, mapping) in wireMap)");
+  lines.push("        {");
+  lines.push("            if (!mapping.TryGetValue(provider, out var path))");
+  lines.push("                continue;");
+  lines.push("            if (path.Length == 1)");
+  lines.push("            {");
+  lines.push("                inverse[path[0]] = field;");
+  lines.push("                continue;");
+  lines.push("            }");
+  lines.push("            if (Take(remaining, path, 0, out var value))");
+  lines.push("                extracted[field] = value;");
+  lines.push("        }");
+  lines.push("        var canonical = new Dictionary<string, object?>();");
+  lines.push("        foreach (var (key, value) in remaining)");
+  lines.push(
+    "            canonical[inverse.TryGetValue(key, out var field) ? field : key] = value;",
+  );
+  lines.push("        foreach (var (key, value) in extracted)");
+  lines.push("            canonical[key] = value;");
   lines.push(`        return Load(canonical, context);`);
   lines.push("    }");
   lines.push("");

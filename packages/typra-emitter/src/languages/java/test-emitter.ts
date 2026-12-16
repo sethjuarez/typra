@@ -313,6 +313,7 @@ function emitWireTest(
     sourceName: mapping.fieldName,
     provider: mapping.provider,
     wireName: mapping.wireName,
+    wirePath: mapping.wirePath,
   }));
   const providers = wireTestProviders(raw);
   if (providers.length === 0) return;
@@ -331,6 +332,16 @@ function emitWireTest(
       lines.push(
         `    assertTrue(${provider}Wire.containsKey(${javaString(mapping.wireName)}), ${javaString(`Expected ${provider} wire output to include ${mapping.wireName}`)});`,
       );
+      if (mapping.wirePath) {
+        let container = `${provider}Wire`;
+        for (const segment of mapping.wirePath.slice(0, -1)) {
+          container = `((java.util.Map<?, ?>) ${container}.get(${javaString(segment)}))`;
+        }
+        const leaf = mapping.wirePath[mapping.wirePath.length - 1];
+        lines.push(
+          `    assertTrue(${container}.containsKey(${javaString(leaf)}), ${javaString(`Expected ${provider} wire output to include nested ${leaf}`)});`,
+        );
+      }
       if (mapping.sourceName !== mapping.wireName) {
         lines.push(
           `    assertTrue(!${provider}Wire.containsKey(${javaString(mapping.sourceName)}), ${javaString(`Expected ${provider} wire output to omit ${mapping.sourceName}`)});`,
