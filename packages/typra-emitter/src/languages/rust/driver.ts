@@ -1484,6 +1484,12 @@ export function emitRustTest(ctx: RustTestContext): string {
           (m) => m.provider === provider,
         )) {
           out += `    assert!(${provider}_obj.contains_key("${mapping.wireName}"), "Expected ${provider} wire output to include ${mapping.wireName}");\n`;
+          if (mapping.wirePath) {
+            const pointer = mapping.wirePath
+              .map((segment) => `/${segment.replace(/~/g, "~0").replace(/\//g, "~1")}`)
+              .join("");
+            out += `    assert!(${provider}_wire.pointer(${JSON.stringify(pointer)}).is_some(), "Expected ${provider} wire output to include nested path {}", ${JSON.stringify(pointer)});\n`;
+          }
           if (mapping.fieldName !== mapping.wireName) {
             out += `    assert!(!${provider}_obj.contains_key("${mapping.fieldName}"), "Expected ${provider} wire output to omit ${mapping.fieldName}");\n`;
           }

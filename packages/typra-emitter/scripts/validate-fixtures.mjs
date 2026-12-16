@@ -721,6 +721,7 @@ function assertFocusedFeatureFixtures() {
     "features/polymorphism/main.tsp",
     "features/protocols/main.tsp",
     "features/wire/main.tsp",
+    "features/nested-wire/main.tsp",
     "features/transport/main.tsp",
     "features/dispatch/main.tsp",
     "features/dispatch-union-coerce/main.tsp",

@@ -331,6 +331,15 @@ function emitPythonWireTest(
       (entry) => entry.provider === provider,
     )) {
       lines.push(`    assert "${mapping.wireName}" in ${provider}_wire`);
+      if (mapping.wirePath) {
+        const container = mapping.wirePath
+          .slice(0, -1)
+          .map((segment) => `[${JSON.stringify(segment)}]`)
+          .join("");
+        lines.push(
+          `    assert ${JSON.stringify(mapping.wirePath[mapping.wirePath.length - 1])} in ${provider}_wire${container}`,
+        );
+      }
       if (mapping.fieldName !== mapping.wireName) {
         lines.push(`    assert "${mapping.fieldName}" not in ${provider}_wire`);
       }

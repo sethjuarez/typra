@@ -37,6 +37,7 @@ behavior is genuinely runtime-specific.
 | Protocols | `features/protocols/main.tsp` | TypeSpec-native interfaces/operations plus runtime cancellation, sync, optional, and effect metadata. |
 | Dispatch | `features/dispatch/main.tsp` | Behavioral polymorphic dispatch via `@dispatch`, resolving a discriminator field to a deterministic parameter access path. |
 | Provider wire | `features/wire/main.tsp` | Provider-specific names with `@@knownAs` and provider defaults with `@@defaultFor`. |
+| Nested provider wire                 | `features/nested-wire/main.tsp`                | `@@knownAs` with a path array (`#["tuning", "level"]`) maps a field to a nested wire location. Sibling paths share a container, single-segment names stay flat, segments are literal keys, and `fromWire` extracts nested values without mutating its input. |
 | Transport | `features/transport/main.tsp` | Path, query, header, cookie, body, status, success/error body envelopes, and wildcard status bodies. |
 | Namespaces | `features/namespaces/main.tsp` | Nested namespaces and cross-namespace references. |
 | Documentation | `features/docs/main.tsp` | `@doc` metadata and multiline sample text. |

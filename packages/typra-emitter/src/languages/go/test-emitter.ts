@@ -548,7 +548,7 @@ function findStringCoercionField(node: TypeNode): string | undefined {
 function wireTestMappings(
   node: TypeNode,
   sample: TestExample,
-): { fieldName: string; provider: string; wireName: string }[] {
+): { fieldName: string; provider: string; wireName: string; wirePath?: string[] }[] {
   return sharedWireTestMappings(node, sample.sample);
 }
 
@@ -588,6 +588,20 @@ function emitWireValidationTest(
         `t.Errorf("Expected ${provider} wire output to include ${mapping.wireName}")`,
       );
       lines.push("}");
+      if (mapping.wirePath) {
+        const container = mapping.wirePath
+          .slice(0, -1)
+          .map((segment) => `[${goStringLiteral(segment)}].(map[string]interface{})`)
+          .join("");
+        const leaf = mapping.wirePath[mapping.wirePath.length - 1];
+        lines.push(
+          `if _, ok := ${provider}Wire${container}[${goStringLiteral(leaf)}]; !ok {`,
+        );
+        lines.push(
+          `t.Errorf("Expected %s wire output to include nested %s", ${goStringLiteral(provider)}, ${goStringLiteral(leaf)})`,
+        );
+        lines.push("}");
+      }
       if (mapping.fieldName !== mapping.wireName) {
         lines.push(
           `if _, ok := ${provider}Wire[${goStringLiteral(mapping.fieldName)}]; ok {`,

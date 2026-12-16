@@ -126,16 +126,24 @@ extern dec vector(target: Operation, vector: valueof unknown);
  * wire.tsp files via augment syntax (`@@`) to declare how core property names
  * map to provider-specific API parameter names.
  *
+ * `name` is either a single wire key or an array of path segments. A path
+ * places the field inside nested objects in the provider payload: `toWire`
+ * creates (and shares) the intermediate objects, and `fromWire` reads the
+ * value back from the same location. Segments are literal keys, so a key that
+ * contains a `.` is still a single segment.
+ *
  * @param provider The target provider identifier (e.g., "openai", "anthropic")
- * @param name The wire field name used by that provider's API
+ * @param name The wire field name used by that provider's API, or its path
  *
  * @example
  * ```typespec
  * @@knownAs(ModelOptions.maxOutputTokens, "openai", "max_completion_tokens")
  * @@knownAs(ModelOptions.maxOutputTokens, "anthropic", "max_tokens")
+ * // Nested: { "thinking": { "budget_tokens": ... } }
+ * @@knownAs(ModelOptions.thinkingBudget, "anthropic", #["thinking", "budget_tokens"])
  * ```
  */
-extern dec knownAs(target: ModelProperty, provider: valueof string, name: valueof string);
+extern dec knownAs(target: ModelProperty, provider: valueof string, name: valueof (string | string[]));
 
 /**
  * Declares a per-provider required default value for a property. Used in provider

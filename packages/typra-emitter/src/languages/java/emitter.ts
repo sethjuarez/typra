@@ -10,6 +10,8 @@ import {
   SaveAssignment,
   TypeDecl,
   WireDecl,
+  wirePathEntries,
+  assignmentWireKey,
   isClosedPolymorphicDispatch,
 } from "../../ir/declarations.js";
 import {
@@ -1169,6 +1171,10 @@ function emitRawPayloadHelpers(lines: string[]): void {
  * fields into payloads for providers — or for an empty/null provider — that never declared them.
  */
 function emitToWire(wire: WireDecl, lines: string[]): void {
+  if (wire.nested) {
+    emitNestedToWire(wire, lines);
+    return;
+  }
   lines.push("  public Map<String, Object> toWire(String provider) {");
   lines.push("    Map<String, Object> result = new LinkedHashMap<>();");
   lines.push('    String target = provider == null ? "" : provider;');
@@ -1191,6 +1197,10 @@ function emitToWire(wire: WireDecl, lines: string[]): void {
 }
 
 function emitFromWire(typeName: string, wire: WireDecl, lines: string[]): void {
+  if (wire.nested) {
+    emitNestedFromWire(typeName, wire, lines);
+    return;
+  }
   lines.push(
     `  public static ${typeName} fromWire(String provider, Map<String, Object> data) {`,
   );
@@ -1227,6 +1237,124 @@ function emitFromWire(typeName: string, wire: WireDecl, lines: string[]): void {
     "      canonical.put(inverse.getOrDefault(e.getKey(), e.getKey()), e.getValue());",
   );
   lines.push("    }");
+  lines.push("    return load(canonical, context);");
+  lines.push("  }");
+  lines.push("");
+}
+
+// Nested wire paths: each provider entry is an array of path segments. `toWire`
+// creates (and shares) intermediate objects; `fromWire` extracts each nested
+// leaf, prunes containers the extraction emptied, and passes other keys through.
+
+function javaWirePathMap(wire: WireDecl, lines: string[]): void {
+  lines.push(
+    "    Map<String, Map<String, String[]>> wireMap = new LinkedHashMap<>();",
+  );
+  for (const field of wire.mappings) {
+    lines.push("    {");
+    lines.push("      Map<String, String[]> m = new LinkedHashMap<>();");
+    for (const [provider, path] of wirePathEntries(field)) {
+      lines.push(
+        `      m.put("${escapeJava(provider)}", new String[] { ${path.map((segment) => `"${escapeJava(segment)}"`).join(", ")} });`,
+      );
+    }
+    lines.push(
+      `      wireMap.put("${escapeJava(assignmentWireKey(field))}", m);`,
+    );
+    lines.push("    }");
+  }
+}
+
+function emitNestedToWire(wire: WireDecl, lines: string[]): void {
+  lines.push("  @SuppressWarnings(\"unchecked\")");
+  lines.push("  public Map<String, Object> toWire(String provider) {");
+  lines.push("    Map<String, Object> data = save(new SaveContext());");
+  lines.push("    Map<String, Object> result = new LinkedHashMap<>();");
+  lines.push('    String target = provider == null ? "" : provider;');
+  javaWirePathMap(wire, lines);
+  lines.push(
+    "    for (Map.Entry<String, Map<String, String[]>> e : wireMap.entrySet()) {",
+  );
+  lines.push("      String[] path = e.getValue().get(target);");
+  lines.push("      Object value = data.get(e.getKey());");
+  lines.push("      if (path == null || value == null) continue;");
+  lines.push("      Map<String, Object> node = result;");
+  lines.push("      for (int i = 0; i < path.length - 1; i++) {");
+  lines.push("        Object child = node.get(path[i]);");
+  lines.push("        if (!(child instanceof Map)) {");
+  lines.push("          child = new LinkedHashMap<String, Object>();");
+  lines.push("          node.put(path[i], child);");
+  lines.push("        }");
+  lines.push("        node = (Map<String, Object>) child;");
+  lines.push("      }");
+  lines.push("      node.put(path[path.length - 1], value);");
+  lines.push("    }");
+  lines.push("    return result;");
+  lines.push("  }");
+  lines.push("");
+}
+
+function emitNestedFromWire(
+  typeName: string,
+  wire: WireDecl,
+  lines: string[],
+): void {
+  lines.push(
+    `  public static ${typeName} fromWire(String provider, Map<String, Object> data) {`,
+  );
+  lines.push(`    return fromWire(provider, data, new LoadContext());`);
+  lines.push("  }");
+  lines.push("");
+  lines.push("  @SuppressWarnings(\"unchecked\")");
+  lines.push(
+    "  private static Object[] takeWirePath(Map<String, Object> container, String[] path, int index) {",
+  );
+  lines.push("    String head = path[index];");
+  lines.push("    if (index == path.length - 1) {");
+  lines.push("      if (!container.containsKey(head)) return null;");
+  lines.push("      return new Object[] { container.remove(head) };");
+  lines.push("    }");
+  lines.push("    Object child = container.get(head);");
+  lines.push("    if (!(child instanceof Map)) return null;");
+  lines.push(
+    "    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) child);",
+  );
+  lines.push("    Object[] found = takeWirePath(copy, path, index + 1);");
+  lines.push("    if (found != null) {");
+  lines.push("      if (copy.isEmpty()) container.remove(head);");
+  lines.push("      else container.put(head, copy);");
+  lines.push("    }");
+  lines.push("    return found;");
+  lines.push("  }");
+  lines.push("");
+  lines.push(
+    `  public static ${typeName} fromWire(String provider, Map<String, Object> data, LoadContext context) {`,
+  );
+  javaWirePathMap(wire, lines);
+  lines.push(
+    "    Map<String, Object> remaining = new LinkedHashMap<>(data);",
+  );
+  lines.push("    Map<String, Object> extracted = new LinkedHashMap<>();");
+  lines.push("    Map<String, String> inverse = new LinkedHashMap<>();");
+  lines.push(
+    "    for (Map.Entry<String, Map<String, String[]>> e : wireMap.entrySet()) {",
+  );
+  lines.push("      String[] path = e.getValue().get(provider);");
+  lines.push("      if (path == null) continue;");
+  lines.push("      if (path.length == 1) {");
+  lines.push("        inverse.put(path[0], e.getKey());");
+  lines.push("        continue;");
+  lines.push("      }");
+  lines.push("      Object[] found = takeWirePath(remaining, path, 0);");
+  lines.push("      if (found != null) extracted.put(e.getKey(), found[0]);");
+  lines.push("    }");
+  lines.push("    Map<String, Object> canonical = new LinkedHashMap<>();");
+  lines.push("    for (Map.Entry<String, Object> e : remaining.entrySet()) {");
+  lines.push(
+    "      canonical.put(inverse.getOrDefault(e.getKey(), e.getKey()), e.getValue());",
+  );
+  lines.push("    }");
+  lines.push("    canonical.putAll(extracted);");
   lines.push("    return load(canonical, context);");
   lines.push("  }");
   lines.push("");

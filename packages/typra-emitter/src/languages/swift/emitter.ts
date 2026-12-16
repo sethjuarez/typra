@@ -8,6 +8,8 @@ import {
   PropertyCategory,
   TypeDecl,
   WireFieldMapping,
+  wirePathEntries,
+  assignmentWireKey,
   isClosedPolymorphicDispatch,
 } from "../../ir/declarations.js";
 import {
@@ -869,13 +871,25 @@ function emitToWire(
     "  public func toWire(_ provider: String, context: SaveContext = SaveContext()) throws -> [String: Any] {",
   );
   lines.push("    var result: [String: Any] = [:]");
+  const nested = type.wire!.nested === true;
+  if (nested) {
+    lines.push(
+      "    func setWirePath(_ container: inout [String: Any], _ path: ArraySlice<String>, _ value: Any) {",
+    );
+    lines.push("      let head = path[path.startIndex]");
+    lines.push("      if path.count == 1 { container[head] = value; return }");
+    lines.push("      var child = container[head] as? [String: Any] ?? [:]");
+    lines.push("      setWirePath(&child, path.dropFirst(), value)");
+    lines.push("      container[head] = child");
+    lines.push("    }");
+  }
   for (const mapping of type.wire!.mappings) {
     const collectionHelper = type.collectionHelpers.find(
       (helper) =>
         helper.propertyName === mapping.fieldName &&
         supportsNamedCollectionHelper(helper, polymorphicTypeNames),
     );
-    emitWireField(mapping, lines, polymorphicTypeNames, collectionHelper);
+    emitWireField(mapping, lines, polymorphicTypeNames, collectionHelper, nested);
   }
   lines.push("    return result");
   lines.push("  }");
@@ -883,6 +897,10 @@ function emitToWire(
 
 function emitFromWire(type: TypeDecl, lines: string[]): void {
   const typeName = type.typeName.name;
+  if (type.wire!.nested) {
+    emitNestedFromWire(type, lines);
+    return;
+  }
   lines.push(
     `  public static func fromWire(_ provider: String, _ data: [String: Any], context: LoadContext = LoadContext()) throws -> ${typeName} {`,
   );
@@ -909,6 +927,59 @@ function emitFromWire(type: TypeDecl, lines: string[]): void {
   lines.push("  }");
 }
 
+// Nested wire paths: `fromWire` extracts each nested leaf, prunes containers
+// the extraction emptied, and passes other keys through unchanged.
+function emitNestedFromWire(type: TypeDecl, lines: string[]): void {
+  const typeName = type.typeName.name;
+  lines.push(
+    `  public static func fromWire(_ provider: String, _ data: [String: Any], context: LoadContext = LoadContext()) throws -> ${typeName} {`,
+  );
+  lines.push("    let wireMap: [String: [String: [String]]] = [");
+  for (const mapping of type.wire!.mappings) {
+    const inner = wirePathEntries(mapping)
+      .map(
+        ([provider, path]) =>
+          `${swiftStringLiteral(provider)}: [${path.map((segment) => swiftStringLiteral(segment)).join(", ")}]`,
+      )
+      .join(", ");
+    lines.push(
+      `      ${swiftStringLiteral(assignmentWireKey(mapping))}: [${inner}],`,
+    );
+  }
+  lines.push("    ]");
+  lines.push(
+    "    func takeWirePath(_ container: inout [String: Any], _ path: ArraySlice<String>) -> (Bool, Any?) {",
+  );
+  lines.push("      let head = path[path.startIndex]");
+  lines.push("      if path.count == 1 {");
+  lines.push("        guard let value = container.removeValue(forKey: head) else { return (false, nil) }");
+  lines.push("        return (true, value)");
+  lines.push("      }");
+  lines.push("      guard var child = container[head] as? [String: Any] else { return (false, nil) }");
+  lines.push("      let (found, value) = takeWirePath(&child, path.dropFirst())");
+  lines.push("      if found {");
+  lines.push("        if child.isEmpty { container.removeValue(forKey: head) } else { container[head] = child }");
+  lines.push("      }");
+  lines.push("      return (found, value)");
+  lines.push("    }");
+  lines.push("    var remaining = data");
+  lines.push("    var extracted: [String: Any] = [:]");
+  lines.push("    var inverse: [String: String] = [:]");
+  lines.push("    for (field, mapping) in wireMap {");
+  lines.push("      guard let path = mapping[provider] else { continue }");
+  lines.push("      if path.count == 1 { inverse[path[0]] = field; continue }");
+  lines.push("      let (found, value) = takeWirePath(&remaining, path[...])");
+  lines.push("      if found, let value { extracted[field] = value }");
+  lines.push("    }");
+  lines.push("    var canonical: [String: Any] = [:]");
+  lines.push("    for (key, value) in remaining {");
+  lines.push("      canonical[inverse[key] ?? key] = value");
+  lines.push("    }");
+  lines.push("    for (key, value) in extracted { canonical[key] = value }");
+  lines.push("    return try load(canonical, context: context)");
+  lines.push("  }");
+}
+
 /**
  * A wire field is emitted only when the requested provider actually maps it. Falling back to the
  * schema name for an unmapped provider leaks fields into payloads that never declared them — the
@@ -920,9 +991,31 @@ function emitWireField(
   lines: string[],
   polymorphicTypeNames: Set<string>,
   collectionHelper?: CollectionHelperDecl,
+  nested = false,
 ): void {
   const source = `self.${swiftPropertyName(mapping.fieldName)}`;
   const target = `wireName${swiftTypeName(mapping.fieldName)}`;
+  if (nested) {
+    lines.push(`    let ${target}: [String]?`);
+    lines.push("    switch provider {");
+    for (const [provider, path] of wirePathEntries(mapping)) {
+      lines.push(
+        `    case ${swiftStringLiteral(provider)}: ${target} = [${path.map((segment) => swiftStringLiteral(segment)).join(", ")}]`,
+      );
+    }
+    lines.push(`    default: ${target} = nil`);
+    lines.push("    }");
+    if (mapping.isOptional) {
+      lines.push(
+        `    if let wirePath = ${target}, let value = ${source} { setWirePath(&result, wirePath[...], ${swiftSaveExpression(mapping.category, null, "value", polymorphicTypeNames, collectionHelper)}) }`,
+      );
+    } else {
+      lines.push(
+        `    if let wirePath = ${target} { setWirePath(&result, wirePath[...], ${swiftSaveExpression(mapping.category, null, source, polymorphicTypeNames, collectionHelper)}) }`,
+      );
+    }
+    return;
+  }
   lines.push(`    let ${target}: String?`);
   lines.push("    switch provider {");
   for (const [provider, wireName] of Object.entries(mapping.wireNames)) {

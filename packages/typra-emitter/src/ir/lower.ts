@@ -371,8 +371,14 @@ function lowerField(
   polymorphicTypeNames: Set<string>,
 ): FieldDecl {
   const knownAs: Record<string, string> = {};
+  const knownAsPaths: Record<string, string[]> = {};
   for (const entry of prop.knownAs) {
     knownAs[entry.provider] = entry.name;
+    if (entry.path && entry.path.length > 1) {
+      knownAsPaths[entry.provider] = [...entry.path];
+    } else {
+      delete knownAsPaths[entry.provider];
+    }
   }
   return {
     name: prop.name,
@@ -387,6 +393,7 @@ function lowerField(
     isOpenEnum: prop.isOpenEnum,
     description: prop.description,
     knownAs,
+    ...(Object.keys(knownAsPaths).length > 0 ? { knownAsPaths } : {}),
   };
 }
 
@@ -692,18 +699,21 @@ function lowerMethods(node: TypeNode): MethodStubDecl[] {
 function lowerWire(node: TypeNode, fields: FieldDecl[]): WireDecl | null {
   const providerSet = new Set<string>();
   const mappings: WireFieldMapping[] = [];
+  let nested = false;
 
   for (const field of fields) {
     if (Object.keys(field.knownAs).length > 0) {
       for (const provider of Object.keys(field.knownAs)) {
         providerSet.add(provider);
       }
+      if (field.knownAsPaths) nested = true;
       mappings.push({
         fieldName: field.name,
         category: field.category,
         isOptional: field.isOptional,
         parentTypeName: node.typeName.name,
         wireNames: field.knownAs,
+        ...(field.knownAsPaths ? { wirePaths: field.knownAsPaths } : {}),
       });
     }
   }
@@ -713,6 +723,7 @@ function lowerWire(node: TypeNode, fields: FieldDecl[]): WireDecl | null {
   return {
     providers: Array.from(providerSet).sort(),
     mappings,
+    ...(nested ? { nested: true } : {}),
   };
 }
 
@@ -773,6 +784,59 @@ export function detectWireCollisions(
     }
   }
   return collisions;
+}
+
+/**
+ * Two canonical fields whose nested wire paths for one provider overlap: either
+ * the same path, or one path is a strict prefix of the other (a field would
+ * have to be both a value and a container). Neither direction of the mapping
+ * is well defined, so this is reported as `typra-emitter-wire-collision`.
+ */
+export interface WirePathConflict {
+  /** Provider identifier the conflict occurs for. */
+  provider: string;
+  /** The two overlapping paths, in declaration order of their fields. */
+  paths: [string[], string[]];
+  /** The two canonical fields, in declaration order. */
+  fields: [string, string];
+}
+
+/**
+ * Detect overlapping nested wire paths. Only mappings where at least one side
+ * is a multi-segment path are considered; flat-vs-flat duplicates are reported
+ * by {@link detectWireCollisions}.
+ */
+export function detectWirePathConflicts(
+  mappings: { fieldName: string; wirePaths: Record<string, string[]> }[],
+): WirePathConflict[] {
+  const conflicts: WirePathConflict[] = [];
+  for (let i = 0; i < mappings.length; i++) {
+    for (let j = i + 1; j < mappings.length; j++) {
+      const left = mappings[i];
+      const right = mappings[j];
+      for (const [provider, leftPath] of Object.entries(left.wirePaths)) {
+        const rightPath = right.wirePaths[provider];
+        if (!rightPath) continue;
+        if (leftPath.length < 2 && rightPath.length < 2) continue;
+        const shorter = Math.min(leftPath.length, rightPath.length);
+        let overlaps = true;
+        for (let k = 0; k < shorter; k++) {
+          if (leftPath[k] !== rightPath[k]) {
+            overlaps = false;
+            break;
+          }
+        }
+        if (overlaps) {
+          conflicts.push({
+            provider,
+            paths: [leftPath, rightPath],
+            fields: [left.fieldName, right.fieldName],
+          });
+        }
+      }
+    }
+  }
+  return conflicts;
 }
 
 // ============================================================================

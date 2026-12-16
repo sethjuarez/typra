@@ -364,6 +364,15 @@ function emitCSharpWireTest(
       L.push(
         `        Assert.Contains("${mapping.wireName}", ${provider}Wire.Keys);`,
       );
+      if (mapping.wirePath) {
+        let container = `${provider}Wire`;
+        for (const segment of mapping.wirePath.slice(0, -1)) {
+          container = `((Dictionary<string, object?>)${container}[${csharpStringLiteral(segment)}]!)`;
+        }
+        L.push(
+          `        Assert.Contains(${csharpStringLiteral(mapping.wirePath[mapping.wirePath.length - 1])}, ${container}.Keys);`,
+        );
+      }
       if (mapping.fieldName !== mapping.wireName) {
         L.push(
           `        Assert.DoesNotContain("${mapping.fieldName}", ${provider}Wire.Keys);`,
