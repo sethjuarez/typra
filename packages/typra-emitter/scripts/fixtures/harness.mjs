@@ -557,24 +557,42 @@ export function jacksonClasspath() {
     const jarPath = path.join(jarDir, `${artifact}-${JACKSON_VERSION}.jar`);
     jars.push(jarPath);
     if (existsSync(jarPath)) continue;
-    const initialFailureCount = failures.length;
-    const url = `https://repo1.maven.org/maven2/com/fasterxml/jackson/core/${artifact}/${JACKSON_VERSION}/${artifact}-${JACKSON_VERSION}.jar`;
-    // Maven Central rate-limits CI runners (HTTP 429); curl's --retry honours Retry-After.
-    runCommand(`Download ${artifact}`, "curl", [
-      "-fsSL",
-      "--retry",
-      "6",
-      "--retry-delay",
-      "10",
-      "--retry-max-time",
-      "180",
-      url,
-      "-o",
-      jarPath,
-    ]);
-    if (failures.length > initialFailureCount) return null;
+    if (!downloadMavenJar(artifact, jarPath)) return null;
   }
   return jars.join(path.delimiter);
+}
+
+// Maven Central rate-limits CI runners (HTTP 429), sometimes for minutes. Try
+// each mirror with curl's --retry (which honours Retry-After) before failing.
+const MAVEN_MIRRORS = [
+  "https://repo1.maven.org/maven2",
+  "https://maven-central.storage-download.googleapis.com/maven2",
+];
+
+function downloadMavenJar(artifact, jarPath) {
+  const label = `Download ${artifact}`;
+  if (!commandExists("curl")) {
+    fail(`${label} cannot run because curl is not available.`);
+    return false;
+  }
+  const errors = [];
+  for (const mirror of MAVEN_MIRRORS) {
+    const url = `${mirror}/com/fasterxml/jackson/core/${artifact}/${JACKSON_VERSION}/${artifact}-${JACKSON_VERSION}.jar`;
+    try {
+      execFileSync(
+        "curl",
+        ["-fsSL", "--retry", "4", "--retry-delay", "5", url, "-o", jarPath],
+        { cwd: packageRoot, stdio: "pipe" },
+      );
+      return true;
+    } catch (error) {
+      const output =
+        `${error.stdout?.toString() ?? ""}${error.stderr?.toString() ?? ""}`.trim();
+      errors.push(`${url}: ${output || error.message}`);
+    }
+  }
+  fail(`${label} failed:\n${errors.join("\n")}`);
+  return false;
 }
 
 export function buildCSharpValidationStubs(sourceDir) {
