@@ -13,7 +13,9 @@ permissions:
 jobs:
   test:
     name: Build, test, and pack
-    runs-on: ubuntu-latest
+    # Pinned: the Swift 6.0 toolchain from setup-swift is built for Ubuntu 24.04 and links
+    # libxml2.so.2, which ubuntu-latest (26.04, libxml2 2.15) no longer ships.
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -70,7 +72,9 @@ jobs:
 
   typespec-compatibility:
     name: TypeSpec ${{ matrix.compiler }} / json-schema ${{ matrix.json_schema }} / http ${{ matrix.http }}
-    runs-on: ubuntu-latest
+    # Pinned: the Swift 6.0 toolchain from setup-swift is built for Ubuntu 24.04 and links
+    # libxml2.so.2, which ubuntu-latest (26.04, libxml2 2.15) no longer ships.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
